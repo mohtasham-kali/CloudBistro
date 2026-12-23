@@ -1,0 +1,2 @@
+E:/Foodking kiosk/release-v1.0/foodking-kiosk-app/android/app/.cxx/Debug/336l5l6e/armeabi-v7a/CMakeFiles/edit_cache.dir
+E:/Foodking kiosk/release-v1.0/foodking-kiosk-app/android/app/.cxx/Debug/336l5l6e/armeabi-v7a/CMakeFiles/rebuild_cache.dir

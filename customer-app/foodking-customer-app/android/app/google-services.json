@@ -1,0 +1,190 @@
+{
+  "project_info": {
+    "project_number": "843456771665",
+    "project_id": "foodking-inilabs",
+    "storage_bucket": "foodking-inilabs.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:843456771665:android:3540599d5900f4c3582a70",
+        "android_client_info": {
+          "package_name": "com.inilabs.foodking"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBHkY58zN2KjNKUN6fomyXT_c-2c0jXROg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "843456771665-4a90lh8jef093jagpj1scq0flbv3er6e.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.inilabs.foodking.kiosk"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:843456771665:android:7dc7c9d2fe93e241582a70",
+        "android_client_info": {
+          "package_name": "com.inilabs.foodking.delivery"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBHkY58zN2KjNKUN6fomyXT_c-2c0jXROg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "843456771665-4a90lh8jef093jagpj1scq0flbv3er6e.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.inilabs.foodking.kiosk"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:843456771665:android:a0ac3f6fe31d7707582a70",
+        "android_client_info": {
+          "package_name": "com.inilabs.foodking.kds"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBHkY58zN2KjNKUN6fomyXT_c-2c0jXROg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "843456771665-4a90lh8jef093jagpj1scq0flbv3er6e.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.inilabs.foodking.kiosk"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:843456771665:android:a62b687749e9dd4e582a70",
+        "android_client_info": {
+          "package_name": "com.inilabs.foodking.kiosk"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBHkY58zN2KjNKUN6fomyXT_c-2c0jXROg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "843456771665-4a90lh8jef093jagpj1scq0flbv3er6e.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.inilabs.foodking.kiosk"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:843456771665:android:7b1bbf0fa9371c96582a70",
+        "android_client_info": {
+          "package_name": "com.inilabs.foodking.merchant"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBHkY58zN2KjNKUN6fomyXT_c-2c0jXROg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "843456771665-bfheul0tu3t8pui1klmft8lo9jo31a7a.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "843456771665-4a90lh8jef093jagpj1scq0flbv3er6e.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.inilabs.foodking.kiosk"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

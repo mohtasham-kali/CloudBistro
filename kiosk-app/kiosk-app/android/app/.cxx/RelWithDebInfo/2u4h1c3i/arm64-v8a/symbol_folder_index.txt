@@ -1,0 +1,1 @@
+E:\Foodking kiosk\release-v1.0\foodking-kiosk-app\build\app\intermediates\cxx\RelWithDebInfo\2u4h1c3i\obj\arm64-v8a

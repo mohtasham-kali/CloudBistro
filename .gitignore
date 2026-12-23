@@ -1,0 +1,4 @@
+.env
+.env.*
+.env.example
+/web/public/file/service-account-file.json
