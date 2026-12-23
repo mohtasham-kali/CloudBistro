@@ -27,4 +27,3 @@ Run `php artisan test` and `npm run build`. The repository's GitHub Actions work
 ## Security
 
 Never commit production `.env` files, API credentials, service-account keys, signing keys, or customer payment proofs. Keep platform identity separate from tenant branding and preserve tenant isolation in all application changes.
-# CloudBistro
