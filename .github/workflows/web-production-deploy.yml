@@ -1,0 +1,185 @@
+name: Cloud Bistro web production deploy
+
+on:
+  push:
+    branches:
+      - production
+    paths:
+      - 'web/**'
+      - '.github/workflows/web-production-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      run_migrations:
+        description: Run Laravel migrations (only after migration review)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudbistro-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy Laravel web app
+    if: github.ref == 'refs/heads/production'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - name: Validate deployment secrets
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in VPS_HOST VPS_USER VPS_PORT SSH_PRIVATE_KEY; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing repository secret: $name"
+              exit 1
+            fi
+          done
+          [[ "$VPS_PORT" =~ ^[0-9]+$ ]] || { echo "::error::VPS_PORT must be numeric"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: bcmath, ctype, curl, dom, exif, fileinfo, gd, intl, mbstring, mysqli, pdo_mysql, tokenizer, xml, zip
+          coverage: none
+          tools: composer:v2
+
+      - name: Install production PHP dependencies
+        working-directory: web
+        run: composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-progress --no-scripts
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Stage Cloud Bistro platform logo
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f logo.png
+          install -D -m 0644 logo.png web/public/images/platform-logo.png
+          test -f app_logo.png
+          install -D -m 0644 app_logo.png web/public/images/app_logo.png
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Prepare SSH
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/cloudbistro_deploy
+          chmod 600 ~/.ssh/cloudbistro_deploy
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload immutable release
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+        run: |
+          set -euo pipefail
+          RELEASE="/var/www/cloudbistro/releases/${GITHUB_SHA}"
+          ssh -i ~/.ssh/cloudbistro_deploy -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            "RELEASE='$RELEASE' bash -s" <<'REMOTE'
+          set -euo pipefail
+          BASE=/var/www/cloudbistro/releases
+          CURRENT="$(readlink -f /var/www/cloudbistro/current 2>/dev/null || true)"
+          mkdir -p "$BASE"
+          # Preserve the currently active release for rollback, but remove old
+          # inactive releases and any partial copy from a previous failed deploy.
+          for candidate in "$BASE"/*; do
+            [[ -d "$candidate" ]] || continue
+            [[ "$candidate" == "$CURRENT" ]] && continue
+            [[ "$candidate" == "$RELEASE" ]] && continue
+            rm -rf -- "$candidate"
+          done
+          if [[ -d "$RELEASE" && "$RELEASE" != "$CURRENT" ]]; then
+            rm -rf -- "$RELEASE"
+          fi
+          mkdir -p "$RELEASE"
+          df -h /var/www/cloudbistro
+          REMOTE
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/cloudbistro_deploy -p $VPS_PORT" \
+            --exclude='.env' --exclude='storage' \
+            web/ "$VPS_USER@$VPS_HOST:$RELEASE/"
+
+      - name: Activate release and verify
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          RUN_MIGRATIONS: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_migrations) }}
+          APP_URL: https://cloudbistro.corporatelemon.com
+        run: |
+          set -euo pipefail
+          RELEASE="/var/www/cloudbistro/releases/${GITHUB_SHA}"
+          ssh -i ~/.ssh/cloudbistro_deploy -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            "RELEASE='$RELEASE' RUN_MIGRATIONS='$RUN_MIGRATIONS' APP_URL='$APP_URL' bash -s" <<'REMOTE'
+          set -euo pipefail
+          test -f /var/www/cloudbistro/shared/.env
+          mkdir -p /var/www/cloudbistro/shared/storage/app/public
+          mkdir -p /var/www/cloudbistro/shared/storage/framework/cache
+          mkdir -p /var/www/cloudbistro/shared/storage/framework/sessions
+          mkdir -p /var/www/cloudbistro/shared/storage/framework/views
+          mkdir -p /var/www/cloudbistro/shared/storage/logs
+          ln -sfn /var/www/cloudbistro/shared/.env "$RELEASE/.env"
+          rm -rf "$RELEASE/storage"
+          ln -sfn /var/www/cloudbistro/shared/storage "$RELEASE/storage"
+          cd "$RELEASE"
+          php artisan package:discover --ansi
+          if ! grep -q '^APP_KEY=base64:' /var/www/cloudbistro/shared/.env; then
+            php artisan key:generate --force
+          fi
+          php artisan storage:link --force
+          php artisan config:cache
+          php artisan view:cache
+          if [[ "$RUN_MIGRATIONS" == "true" ]]; then
+            php artisan migrate --force
+          fi
+          PREVIOUS="$(readlink -f /var/www/cloudbistro/current 2>/dev/null || true)"
+          ln -s "$RELEASE" /var/www/cloudbistro/current.next
+          mv -Tf /var/www/cloudbistro/current.next /var/www/cloudbistro/current
+          if ! curl --fail --silent --show-error --max-time 30 "$APP_URL/up" >/dev/null \
+             || ! curl --fail --silent --show-error --max-time 30 "$APP_URL/login" -o /dev/null; then
+            if [[ -n "$PREVIOUS" ]]; then
+              ln -s "$PREVIOUS" /var/www/cloudbistro/current.rollback
+              mv -Tf /var/www/cloudbistro/current.rollback /var/www/cloudbistro/current
+            fi
+            echo "Health check failed; previous release restored when available." >&2
+            exit 1
+          fi
+          REMOTE
+
+      - name: Remove temporary SSH key
+        if: always()
+        run: rm -f ~/.ssh/cloudbistro_deploy

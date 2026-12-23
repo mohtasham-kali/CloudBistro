@@ -1,0 +1,371 @@
+name: Cloud Bistro tenant mobile release
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Immutable Cloud Bistro build UUID
+        required: true
+        type: string
+      app_type:
+        description: Tenant app target
+        required: true
+        type: choice
+        options: [customer, delivery, kiosk]
+      platform:
+        description: Release platform
+        required: true
+        type: choice
+        options: [android, ios]
+permissions:
+  contents: read
+concurrency:
+  group: cloudbistro-mobile-${{ inputs.build_id }}
+  cancel-in-progress: false
+jobs:
+  release:
+    name: Tenant release ${{ inputs.build_id }}
+    runs-on: ${{ inputs.platform == 'ios' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    env:
+      API_URL: ${{ secrets.CLOUDBISTRO_BUILD_API_URL }}
+      BUILD_SECRET: ${{ secrets.CLOUDBISTRO_BUILD_SECRET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDBISTRO_ARTIFACT_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDBISTRO_ARTIFACT_AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ secrets.CLOUDBISTRO_ARTIFACT_AWS_REGION }}
+      AWS_S3_BUCKET: ${{ secrets.CLOUDBISTRO_ARTIFACT_S3_BUCKET }}
+      BUILD_ID: ${{ inputs.build_id }}
+      INPUT_APP_TYPE: ${{ inputs.app_type }}
+      INPUT_PLATFORM: ${{ inputs.platform }}
+      RUNNER_JOB_ID: github-actions-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Validate workflow configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in API_URL BUILD_SECRET; do
+            if [[ -z "${!name:-}" ]]; then echo "::error::Missing required repository secret: $name"; exit 1; fi
+          done
+          [[ "$API_URL" == https://* ]] || { echo "::error::Cloud Bistro API must use HTTPS"; exit 1; }
+          [[ "$BUILD_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "::error::Invalid build UUID"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve signed tenant build payload
+        id: payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          BODY="$(jq -cn --arg id "$BUILD_ID" '{build_id:$id}')"
+          TS="$(date +%s)"
+          SIG="$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$BUILD_SECRET" | awk '{print $NF}')"
+          curl --fail --silent --show-error -H 'Content-Type: application/json' -H "X-CloudBistro-Timestamp: $TS" -H "X-CloudBistro-Signature: $SIG" --data "$BODY" "$API_URL/api/platform/mobile-builds/github-payload" -o "$RUNNER_TEMP/build.json"
+          chmod 600 "$RUNNER_TEMP/build.json"
+          jq -e '.build_id and .configuration.app.application_id and .signing_material and .artifact.path and .artifact.driver and .callback_url' "$RUNNER_TEMP/build.json" >/dev/null
+          DRIVER="$(jq -r '.artifact.driver' "$RUNNER_TEMP/build.json")"
+          if [[ "$DRIVER" == "s3" ]]; then
+            for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION AWS_S3_BUCKET; do
+              if [[ -z "${!name:-}" ]]; then echo "::error::Missing required S3 repository secret: $name"; exit 1; fi
+            done
+            jq -e '.artifact.bucket and .artifact.region' "$RUNNER_TEMP/build.json" >/dev/null
+            [[ "$(jq -r '.artifact.bucket' "$RUNNER_TEMP/build.json")" == "$AWS_S3_BUCKET" ]] || { echo "::error::GitHub S3 bucket does not match Cloud Bistro artifact disk"; exit 1; }
+            [[ "$(jq -r '.artifact.region' "$RUNNER_TEMP/build.json")" == "$AWS_DEFAULT_REGION" ]] || { echo "::error::GitHub S3 region does not match Cloud Bistro artifact disk"; exit 1; }
+          elif [[ "$DRIVER" == "local" ]]; then
+            jq -e '.artifact.upload_url' "$RUNNER_TEMP/build.json" >/dev/null
+            [[ "$(jq -r '.artifact.upload_url' "$RUNNER_TEMP/build.json")" == https://* ]] || { echo "::error::Artifact upload URL must use HTTPS"; exit 1; }
+          else
+            echo "::error::Unsupported artifact storage driver: $DRIVER"
+            exit 1
+          fi
+          [[ "$(jq -r '.build_id' "$RUNNER_TEMP/build.json")" == "$BUILD_ID" ]]
+          [[ "$(jq -r '.app_type' "$RUNNER_TEMP/build.json")" == "$INPUT_APP_TYPE" ]]
+          [[ "$(jq -r '.platform' "$RUNNER_TEMP/build.json")" == "$INPUT_PLATFORM" ]]
+          echo "platform=$(jq -r '.platform' "$RUNNER_TEMP/build.json")" >> "$GITHUB_OUTPUT"
+          echo "storage_driver=$DRIVER" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        if: steps.payload.outputs.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          cache: true
+      - name: Prepare isolated tenant workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          J="$RUNNER_TEMP/build.json"
+          APP="$(jq -r '.app_type' "$J")"
+          PLATFORM="$(jq -r '.platform' "$J")"
+          case "$APP" in
+            customer) DIR=customer-app/foodking-customer-app ;;
+            delivery) DIR=delivery-app/foodking-delivery-app ;;
+            kiosk) DIR=kiosk-app/kiosk-app ;;
+            *) echo "::error::Unsupported app type"; exit 1 ;;
+          esac
+          [[ "$PLATFORM" == android || "$PLATFORM" == ios ]]
+          echo "APP_DIR=$DIR" >> "$GITHUB_ENV"
+          APP_ID="$(jq -r '.configuration.app.application_id' "$J")"
+          APP_NAME="$(jq -r '.configuration.app.display_name' "$J")"
+          API_BASE="$(jq -r '.configuration.api.base_url' "$J")"
+          VERSION="$(jq -r '.version' "$J")"
+          NUMBER="$(jq -r '.build_number' "$J")"
+          INSTALL_ID="$(jq -r '.configuration.tenant.installation_id' "$J")"
+          FIREBASE="$(jq -r '.configuration.firebase.enabled // false' "$J")"
+          COLOR="$(jq -r '.configuration.branding.primary_color // "#2563EB"' "$J" | sed 's/^#//')"
+          [[ "$COLOR" =~ ^[0-9A-Fa-f]{6}$ ]] || COLOR=2563EB
+          {
+            echo "CLOUDBISTRO_APPLICATION_ID=$APP_ID"
+            echo "CLOUDBISTRO_APP_DISPLAY_NAME=$APP_NAME"
+            echo "CLOUDBISTRO_API_BASE_URL=$API_BASE"
+            echo "CLOUDBISTRO_APP_NAME=$APP_NAME"
+            echo "CLOUDBISTRO_APP_VERSION=$VERSION"
+            echo "CLOUDBISTRO_APP_PLATFORM=$PLATFORM"
+            echo "CLOUDBISTRO_FIREBASE_ENABLED=$FIREBASE"
+            echo "CLOUDBISTRO_PRIMARY_COLOR=FF$COLOR"
+            echo "TENANT_INSTALLATION_ID=$INSTALL_ID"
+          } >> "$GITHUB_ENV"
+          python3 -m pip install --quiet Pillow
+          if [[ "$(jq -r '.artifact.driver' "$J")" == "s3" ]]; then
+            python3 -m pip install --quiet awscli
+          fi
+          python3 - "$J" "$DIR" <<'PY'
+          import base64,json,pathlib,sys
+          from PIL import Image
+          data=json.load(open(sys.argv[1])); app=pathlib.Path(sys.argv[2])
+          for key,name in (("logo","app_logo.png"),("splash","splash_logo.png")):
+              item=(data.get("branding_assets") or {}).get(key)
+              if not item: continue
+              src=pathlib.Path(sys.argv[1]).parent/(key+"-src")
+              src.write_bytes(base64.b64decode(item["content_base64"],validate=True))
+              with Image.open(src) as im:
+                  im.convert("RGBA").save(app/"assets/images"/name,format="PNG")
+          PY
+          if [[ "$FIREBASE" == true ]]; then
+            CONFIG="$(jq -r '.configuration.firebase.configuration.configFileContents // empty' "$J")"
+            [[ -n "$CONFIG" ]] || { echo "::error::Tenant Firebase config is missing"; exit 1; }
+            if [[ "$PLATFORM" == android ]]; then
+              printf '%s' "$CONFIG" | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$DIR/android/app/google-services.json"
+            else
+              printf '%s' "$CONFIG" | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$DIR/ios/Runner/GoogleService-Info.plist"
+            fi
+          else
+            rm -f "$DIR/android/app/google-services.json" "$DIR/ios/Runner/GoogleService-Info.plist"
+          fi
+          if [[ "$PLATFORM" == ios ]]; then
+            case "$APP" in
+              customer) LEGACY_BUNDLE=com.inilabs.foodking.ios ;;
+              delivery) LEGACY_BUNDLE=com.inilabs.foodking.delivery ;;
+              kiosk) LEGACY_BUNDLE=com.inilabs.foodking.kiosk ;;
+            esac
+            export APP_ID APP_NAME LEGACY_BUNDLE
+            python3 - "$DIR/ios/Runner.xcodeproj/project.pbxproj" <<'PY'
+          import os,re,sys
+          path=sys.argv[1]
+          text=open(path).read()
+          old=re.escape(os.environ["LEGACY_BUNDLE"])
+          new=os.environ["APP_ID"]
+          text=re.sub(r'(PRODUCT_BUNDLE_IDENTIFIER = )'+old+r'(\.RunnerTests)?;',lambda m:m.group(1)+new+(m.group(2) or '')+';',text)
+          text=re.sub(r'INFOPLIST_KEY_CFBundleDisplayName = [^;]+;',lambda m:'INFOPLIST_KEY_CFBundleDisplayName = "'+os.environ["APP_NAME"].replace('"','')+'";',text)
+          if 'PRODUCT_BUNDLE_IDENTIFIER = '+new+';' not in text:
+              raise SystemExit("Unable to apply tenant iOS bundle identifier")
+          open(path,'w').write(text)
+          PY
+          fi
+
+          if [[ "$PLATFORM" == android ]]; then
+            jq -r '.signing_material.android_keystore.content_base64' "$J" | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$DIR/android/app/cloudbistro-release.jks"
+            python3 - "$J" "$DIR/android" <<'PY'
+          import json,sys
+          from pathlib import Path
+          data=json.load(open(sys.argv[1]))["signing_material"]["android_keystore"]
+          def prop(value):
+              return str(value or "").replace("\\","\\\\").replace("\n","\\n").replace("\r","\\r").replace(":","\\:").replace("=","\\=").replace(" ","\\ ")
+          text="\n".join([
+              "storePassword="+prop(data.get("credential_password")),
+              "keyPassword="+prop(data.get("key_password")),
+              "keyAlias="+prop(data.get("key_alias")),
+              "storeFile=cloudbistro-release.jks",
+          ])+"\n"
+          Path(sys.argv[2],"key.properties").write_text(text)
+          PY
+            chmod 600 "$DIR/android/app/cloudbistro-release.jks" "$DIR/android/key.properties"
+          else
+            jq -r '.signing_material.ios_certificate.content_base64' "$J" | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$RUNNER_TEMP/distribution.p12"
+            jq -r '.signing_material.ios_profile.content_base64' "$J" | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$RUNNER_TEMP/profile.mobileprovision"
+            PASS="$(jq -r '.signing_material.ios_certificate.credential_password' "$J")"
+            security create-keychain -p "$PASS" cloudbistro-build.keychain
+            security set-keychain-settings -lut 21600 cloudbistro-build.keychain
+            security unlock-keychain -p "$PASS" cloudbistro-build.keychain
+            security import "$RUNNER_TEMP/distribution.p12" -k cloudbistro-build.keychain -P "$PASS" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$PASS" cloudbistro-build.keychain
+            security list-keychains -d user -s cloudbistro-build.keychain
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+            UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
+            PROFILE_APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
+            TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/profile.plist")
+            [[ "$PROFILE_APP_ID" == "$TEAM_ID.$APP_ID" ]] || { echo "::error::Provisioning profile team/bundle ID does not match tenant app"; exit 1; }
+            export TEAM_ID
+            export PROFILE_UUID="$UUID"
+            python3 - "$DIR/ios/Runner.xcodeproj/project.pbxproj" <<'PY'
+          import os,re,sys
+          path=sys.argv[1]
+          text=open(path).read()
+          team=os.environ["TEAM_ID"]
+          uuid=os.environ["PROFILE_UUID"]
+          app_id=re.escape(os.environ["APP_ID"])
+          def upsert_settings(block_text):
+              settings={
+                  'CODE_SIGN_STYLE': 'Manual',
+                  'DEVELOPMENT_TEAM': team,
+                  'CODE_SIGN_IDENTITY': '"Apple Distribution"',
+                  'PROVISIONING_PROFILE_SPECIFIER': uuid,
+              }
+              for k,v in settings.items():
+                  pat=re.compile(r'('+k+r' = )[^;]+;')
+                  if pat.search(block_text):
+                      block_text=pat.sub(lambda m:m.group(1)+v+';',block_text)
+                  else:
+                      block_text=re.sub(r'(PRODUCT_BUNDLE_IDENTIFIER = '+app_id+r';)', r'\t\t\t\t'+k+' = '+v+';\n\t\t\t\t'+r'\1', block_text, count=1)
+              return block_text
+          text=re.sub(r'(buildSettings = \{[^{}]*PRODUCT_BUNDLE_IDENTIFIER = '+app_id+r';[^{}]*\};)', lambda m: upsert_settings(m.group(1)), text)
+          open(path,'w').write(text)
+          PY
+            cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+            echo "IOS_PROFILE_UUID=$UUID" >> "$GITHUB_ENV"
+            echo "IOS_BUNDLE_ID=$APP_ID" >> "$GITHUB_ENV"
+            echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+          fi
+      - name: Resolve Flutter packages and generate tenant branding
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          flutter pub get
+          dart run flutter_launcher_icons
+          dart run flutter_native_splash:create
+      - name: Build and verify signed Android release
+        if: steps.payload.outputs.platform == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          DEFINES=(--dart-define="CLOUDBISTRO_API_BASE_URL=$CLOUDBISTRO_API_BASE_URL" --dart-define="CLOUDBISTRO_APP_NAME=$CLOUDBISTRO_APP_NAME" --dart-define="CLOUDBISTRO_APP_VERSION=$CLOUDBISTRO_APP_VERSION" --dart-define="CLOUDBISTRO_APP_PLATFORM=android" --dart-define="CLOUDBISTRO_FIREBASE_ENABLED=$CLOUDBISTRO_FIREBASE_ENABLED" --dart-define="CLOUDBISTRO_PRIMARY_COLOR=$CLOUDBISTRO_PRIMARY_COLOR" --dart-define="TENANT_INSTALLATION_ID=$TENANT_INSTALLATION_ID")
+          flutter build appbundle --release --build-name="$CLOUDBISTRO_APP_VERSION" --build-number="$(jq -r '.build_number' "$RUNNER_TEMP/build.json")" "${DEFINES[@]}"
+          flutter build apk --release --build-name="$CLOUDBISTRO_APP_VERSION" --build-number="$(jq -r '.build_number' "$RUNNER_TEMP/build.json")" "${DEFINES[@]}"
+          mkdir -p "$RUNNER_TEMP/release"
+          cp build/app/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/release/"
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/release/"
+          JAR_VERIFY="$(jarsigner -verify -certs "$RUNNER_TEMP/release/app-release.aab" 2>&1)"
+          printf '%s\n' "$JAR_VERIFY"
+          grep -qi 'jar verified' <<< "$JAR_VERIFY" || { echo "::error::AAB signature verification failed"; exit 1; }
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose "$RUNNER_TEMP/release/app-release.apk"
+          (cd "$RUNNER_TEMP" && zip -qr "$RUNNER_TEMP/release.zip" release)
+          echo "ARTIFACT_FILE=$RUNNER_TEMP/release.zip" >> "$GITHUB_ENV"
+      - name: Build signed iOS IPA
+        if: steps.payload.outputs.platform == 'ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>method</key><string>app-store</string>
+          <key>teamID</key><string>$TEAM_ID</string>
+          <key>signingCertificate</key><string>Apple Distribution</string>
+          <key>signingStyle</key><string>manual</string>
+          <key>provisioningProfiles</key><dict><key>$IOS_BUNDLE_ID</key><string>$IOS_PROFILE_UUID</string></dict>
+          </dict></plist>
+          EOF
+          DEFINES=(--dart-define="CLOUDBISTRO_API_BASE_URL=$CLOUDBISTRO_API_BASE_URL" --dart-define="CLOUDBISTRO_APP_NAME=$CLOUDBISTRO_APP_NAME" --dart-define="CLOUDBISTRO_APP_VERSION=$CLOUDBISTRO_APP_VERSION" --dart-define="CLOUDBISTRO_APP_PLATFORM=ios" --dart-define="CLOUDBISTRO_FIREBASE_ENABLED=$CLOUDBISTRO_FIREBASE_ENABLED" --dart-define="CLOUDBISTRO_PRIMARY_COLOR=$CLOUDBISTRO_PRIMARY_COLOR" --dart-define="TENANT_INSTALLATION_ID=$TENANT_INSTALLATION_ID")
+          flutter build ipa --release --build-name="$CLOUDBISTRO_APP_VERSION" --build-number="$(jq -r '.build_number' "$RUNNER_TEMP/build.json")" --export-options-plist="$RUNNER_TEMP/ExportOptions.plist" "${DEFINES[@]}"
+          IPA="$(find build/ios/ipa -maxdepth 1 -name '*.ipa' -print -quit)"
+          [[ -n "$IPA" ]] || { echo "::error::No IPA produced"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/ipa-check"
+          unzip -q "$IPA" -d "$RUNNER_TEMP/ipa-check"
+          APP_BUNDLE="$(find "$RUNNER_TEMP/ipa-check/Payload" -maxdepth 1 -name '*.app' -type d -print -quit)"
+          [[ -n "$APP_BUNDLE" ]] || { echo "::error::IPA has no app bundle"; exit 1; }
+          IPA_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP_BUNDLE/Info.plist")
+          [[ "$IPA_BUNDLE_ID" == "$IOS_BUNDLE_ID" ]] || { echo "::error::IPA bundle ID does not match tenant configuration"; exit 1; }
+          codesign --verify --deep --strict "$APP_BUNDLE"
+          cp "$IPA" "$RUNNER_TEMP/release.ipa"
+          echo "ARTIFACT_FILE=$RUNNER_TEMP/release.ipa" >> "$GITHUB_ENV"
+      - name: Upload release to private storage
+        id: upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          J="$RUNNER_TEMP/build.json"
+          DRIVER="$(jq -r '.artifact.driver' "$J")"
+          KEY="$(jq -r '.artifact.path' "$J")"
+          NAME="$(jq -r '.artifact.name' "$J")"
+          [[ "$KEY" == build-artifacts/* ]]
+          if command -v sha256sum >/dev/null 2>&1; then HASH="$(sha256sum "$ARTIFACT_FILE" | awk '{print $1}')"; else HASH="$(shasum -a 256 "$ARTIFACT_FILE" | awk '{print $1}')"; fi
+          SIZE="$(wc -c < "$ARTIFACT_FILE" | tr -d ' ')"
+          if [[ "$DRIVER" == "s3" ]]; then
+            ROOT="$(jq -r '.artifact.root // empty' "$J" | sed 's#^/*##;s#/*$##')"
+            [[ "$ROOT" != *..* ]] || { echo "::error::Invalid configured S3 root"; exit 1; }
+            S3_KEY="$KEY"
+            if [[ -n "$ROOT" ]]; then S3_KEY="$ROOT/$KEY"; fi
+            aws s3 cp "$ARTIFACT_FILE" "s3://$AWS_S3_BUCKET/$S3_KEY" --sse AES256 --only-show-errors
+          else
+            UPLOAD_URL="$(jq -r '.artifact.upload_url' "$J")"
+            TS="$(date +%s)"
+            SIG="$(printf '%s' "$TS.$BUILD_ID.$HASH" | openssl dgst -sha256 -hmac "$BUILD_SECRET" | awk '{print $NF}')"
+            curl --fail --silent --show-error -X POST \
+              -H "X-CloudBistro-Timestamp: $TS" \
+              -H "X-CloudBistro-Artifact-SHA256: $HASH" \
+              -H "X-CloudBistro-Signature: $SIG" \
+              -F "build_id=$BUILD_ID" \
+              -F "artifact=@$ARTIFACT_FILE;filename=$NAME" \
+              "$UPLOAD_URL" >/dev/null
+          fi
+          echo "path=$KEY" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+      - name: Send signed success callback
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          DRIVER="$(jq -r '.artifact.driver' "$RUNNER_TEMP/build.json")"
+          BODY="$(jq -cn --arg id "$BUILD_ID" --arg job "$RUNNER_JOB_ID" --arg path "${{ steps.upload.outputs.path }}" --arg name "${{ steps.upload.outputs.name }}" --arg hash "${{ steps.upload.outputs.hash }}" --argjson size "${{ steps.upload.outputs.size }}" --arg log "Signed release built and uploaded to private $DRIVER storage." '{build_id:$id,status:"succeeded",runner_job_id:$job,artifact_path:$path,artifact_name:$name,artifact_sha256:$hash,artifact_size:$size,log:$log}')"
+          TS="$(date +%s)"
+          SIG="$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$BUILD_SECRET" | awk '{print $NF}')"
+          URL="$(jq -r '.callback_url' "$RUNNER_TEMP/build.json")"
+          curl --fail --silent --show-error -H 'Content-Type: application/json' -H "X-CloudBistro-Timestamp: $TS" -H "X-CloudBistro-Signature: $SIG" --data "$BODY" "$URL"
+      - name: Send signed failure callback
+        if: failure() && always()
+        shell: bash
+        run: |
+          set +e
+          CALLBACK="$API_URL/api/platform/mobile-builds/runner-callback"
+          if [[ -f "$RUNNER_TEMP/build.json" ]]; then
+            PAYLOAD_CALLBACK="$(jq -er '.callback_url' "$RUNNER_TEMP/build.json" 2>/dev/null)"
+            if [[ -n "$PAYLOAD_CALLBACK" && "$PAYLOAD_CALLBACK" == https://* ]]; then CALLBACK="$PAYLOAD_CALLBACK"; fi
+          fi
+          BODY="$(jq -cn --arg id "$BUILD_ID" --arg job "$RUNNER_JOB_ID" '{build_id:$id,status:"failed",runner_job_id:$job,failure_reason:"GitHub Actions release build failed. Inspect the workflow run logs."}')"
+          TS="$(date +%s)"
+          SIG="$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$BUILD_SECRET" | awk '{print $NF}')"
+          curl --silent --show-error -H 'Content-Type: application/json' -H "X-CloudBistro-Timestamp: $TS" -H "X-CloudBistro-Signature: $SIG" --data "$BODY" "$CALLBACK" || true
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          if [[ "${{ steps.upload.outcome }}" == "success" && "${{ job.status }}" != "success" && -f "$RUNNER_TEMP/build.json" && "${{ steps.payload.outputs.storage_driver }}" == "s3" ]]; then
+            KEY="$(jq -r '.artifact.path' "$RUNNER_TEMP/build.json")"
+            ROOT="$(jq -r '.artifact.root // empty' "$RUNNER_TEMP/build.json" | sed 's#^/*##;s#/*$##')"
+            [[ -n "$ROOT" ]] && KEY="$ROOT/$KEY"
+            aws s3 rm "s3://$AWS_S3_BUCKET/$KEY" --only-show-errors || true
+          fi
+          rm -f "$RUNNER_TEMP/build.json" "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/profile.plist" "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/release.zip" "$RUNNER_TEMP/release.ipa"
+          if [[ -n "${APP_DIR:-}" ]]; then rm -f "$APP_DIR/android/app/cloudbistro-release.jks" "$APP_DIR/android/key.properties"; fi
+          security delete-keychain cloudbistro-build.keychain 2>/dev/null || true

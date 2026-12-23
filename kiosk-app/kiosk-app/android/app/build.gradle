@@ -1,0 +1,85 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+    id "com.google.gms.google-services" apply false
+}
+
+if (rootProject.file('app/google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+android {
+    namespace = "com.inilabs.foodking.kiosk"
+    compileSdk = 36
+    ndkVersion = '28.2.13676358'
+
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        applicationId = System.getenv('CLOUDBISTRO_APPLICATION_ID') ?: 'com.inilabs.foodking.kiosk'
+        manifestPlaceholders += [appDisplayName: System.getenv('CLOUDBISTRO_APP_DISPLAY_NAME') ?: 'Cloud Bistro Kiosk', applicationName: 'io.flutter.app.FlutterApplication']
+        // You can update the following values to match your application needs.
+        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        minSdk = flutter.minSdkVersion
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    signingConfigs {
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+            storePassword keystoreProperties['storePassword']
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.release
+        }
+    }
+}
+
+
+tasks.configureEach { task ->
+    if (task.name.toLowerCase().contains('release')) {
+        task.doFirst {
+            def storeFilePath = keystoreProperties['storeFile']
+            def requiredValuesPresent = keystorePropertiesFile.exists()
+                && ['keyAlias', 'keyPassword', 'storeFile', 'storePassword'].every { keystoreProperties[it] }
+            if (!requiredValuesPresent || !storeFilePath || !project.file(storeFilePath).exists()) {
+                throw new GradleException('A valid tenant release keystore and complete key.properties are required for release builds.')
+            }
+        }
+    }
+}
+
+flutter {
+    source = "../.."
+}
+
+dependencies {
+    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.20"
+    implementation "androidx.activity:activity:1.6.0-alpha05"
+    implementation "com.google.firebase:firebase-messaging:23.1.1"
+    implementation(platform("com.google.firebase:firebase-bom:32.3.1"))
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+}

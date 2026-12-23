@@ -1,0 +1,10 @@
+name: toggle_switch
+description: Local Flutter 3.50-compatible copy of toggle_switch 2.3.0.
+version: 2.3.0+cloudbistro.1
+publish_to: none
+environment:
+  sdk: ">=3.11.5 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:

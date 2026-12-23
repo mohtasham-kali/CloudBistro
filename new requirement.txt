@@ -1,0 +1,22 @@
+this is currently for single restaurant but we need to convert it into saas
+
+we will create a super admin panel where we will create restaurant profile and assign them packages
+we will show their current plan in their dashboard they can pay us their monthly subscription by uploading transaction screenshot so super admin will approve it,
+
+we can also assign them their domain so the frontend will bhi shift to their domain if they want to use our website,
+but dashboard and api will stays the same
+
+for example:
+our domain is cloudbistro.com
+we created a restaurant they can login into their dashboard and also their app will use cloudbistro.com/api/restaurantID
+and for website we will set their domain but in backend we will still use the cloudbistro.com/api/restaurantID so their website and their app stays the same and generate same order and history,
+
+in mobile app and dashboard we will set their mobile app minimum version, update url
+
+overall we will also check how many featues we should add in super admin and what to remove from their dashboard so we can create fully customixed saas project of it
+
+
+please read the project and if you think these option should remove from their dashboard make a task of it and if you think we should add these features in super admin please make a task of it
+
+after this create a milestone so we will work on each milestone each time,
+and for restaurant setting we will add the white labeling for restaurant so each restaurant will have its own theme and logo

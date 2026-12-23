@@ -1,0 +1,145 @@
+name: M8 mobile build implementation verification
+on:
+  push:
+    branches:
+      - dev
+  pull_request:
+    branches:
+      - dev
+      - main
+    paths:
+      - '.github/workflows/mobile-release-build.yml'
+      - '.github/workflows/m8-mobile-build-verification.yml'
+      - '.github/workflows/web-production-deploy.yml'
+      - 'web/**'
+      - 'customer-app/**'
+      - 'delivery-app/**'
+      - 'kiosk-app/**'
+      - 'M8-*.md'
+      - 'TASKS.md'
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: m8-mobile-verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  changes:
+    name: Detect changed mobile app sources
+    runs-on: ubuntu-latest
+    outputs:
+      flutter: ${{ steps.filter.outputs.flutter }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            flutter:
+              - 'customer-app/**'
+              - 'delivery-app/**'
+              - 'kiosk-app/**'
+
+  flutter:
+    needs: changes
+    if: needs.changes.outputs.flutter == 'true'
+    name: Flutter analyze and Android debug build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - customer-app/foodking-customer-app
+          - delivery-app/foodking-delivery-app
+          - kiosk-app/kiosk-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free GitHub runner disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: false
+          dotnet: true
+          haskell: true
+          docker-images: true
+          swap-storage: true
+      - name: Report available disk space
+        run: df -h
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          cache: true
+      - name: Resolve dependencies
+        working-directory: ${{ matrix.project }}
+        run: flutter pub get
+      - name: Generate native launcher icons and splash
+        working-directory: ${{ matrix.project }}
+        run: |
+          dart run flutter_launcher_icons
+          dart run flutter_native_splash:create
+      - name: Analyze
+        working-directory: ${{ matrix.project }}
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+      - name: Build Android debug APK
+        working-directory: ${{ matrix.project }}
+        run: flutter build apk --debug
+
+  php:
+    name: PHP syntax and route tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, sqlite3, pdo_sqlite, bcmath, curl, gd, intl, zip
+          coverage: none
+      - name: Parse GitHub Actions release workflow YAML
+        run: ruby -e "require 'yaml'; YAML.load_file('.github/workflows/mobile-release-build.yml')"
+      - name: PHP syntax checks for M8 backend
+        run: |
+          set -euo pipefail
+          php -l web/app/Http/Controllers/Platform/PlatformMobileBuildController.php
+          php -l web/app/Http/Controllers/Platform/PlatformTenantController.php
+          php -l web/app/Http/Controllers/Platform/PlatformAccountRecoveryController.php
+          php -l web/app/Http/Controllers/Platform/PlatformControlPlaneController.php
+          php -l web/app/Http/Controllers/Platform/RestaurantPortalController.php
+          php -l web/app/Http/Controllers/Frontend/RootController.php
+          php -l web/app/Http/Controllers/Frontend/TenantSubscriptionController.php
+          php -l web/app/Http/Controllers/Auth/LoginController.php
+          php -l web/app/Http/Controllers/Auth/PinLoginController.php
+          php -l web/database/migrations/2026_12_14_000000_add_restaurant_login_pins.php
+          php -l web/app/Jobs/DispatchTenantMobileBuild.php
+          php -l web/app/Http/Controllers/Admin/GoogleIntegrationController.php
+          php -l web/app/Services/Platform/GoogleFirebaseService.php
+          php -l web/routes/api.php
+          php -l web/routes/web.php
+          php -l web/config/services.php
+          php -l web/tests/Feature/PlatformMobileBuildRouteTest.php
+          php -l web/tests/Feature/Tenancy/PlatformTenantManagementTest.php
+          php -l web/tests/Feature/Tenancy/SubscriptionBillingTest.php
+      - name: Install PHP dependencies
+        working-directory: web
+        run: composer install --no-interaction --prefer-dist
+      - name: Build Laravel/Vue production assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Run M8 route tests
+        working-directory: web
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          CACHE_STORE: array
+          SESSION_DRIVER: array
+          QUEUE_CONNECTION: sync
+        run: php artisan test --filter='PlatformTenantManagementTest|SubscriptionBillingTest|PlatformMobileBuildRouteTest'
