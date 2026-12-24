@@ -140,10 +140,6 @@ jobs:
             "DOMAIN_DIR='$DOMAIN_DIR' TARGET='$TARGET' RUN_MIGRATIONS='$RUN_MIGRATIONS' APP_URL='$APP_URL' bash -s" <<'REMOTE'
           set -euo pipefail
           test -f "$TARGET/.env" || { echo "::error::Missing $TARGET/.env on Hostinger"; exit 1; }
-          if [[ -d "$DOMAIN_DIR/public_html" && ! -L "$DOMAIN_DIR/public_html" ]]; then
-            mv "$DOMAIN_DIR/public_html" "$DOMAIN_DIR/public_html_backup_$(date +%s)"
-          fi
-          ln -sfn "$TARGET/public" "$DOMAIN_DIR/public_html"
           cd "$TARGET"
           php artisan package:discover --ansi
           if ! grep -q '^APP_KEY=base64:' "$TARGET/.env"; then
